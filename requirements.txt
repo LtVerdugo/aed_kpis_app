@@ -1,0 +1,10 @@
+streamlit
+folium
+pandas
+plotly
+requests
+shapely
+numpy
+pyproj
+st-theme
+pyarrow

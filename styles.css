@@ -1,0 +1,145 @@
+/* =========================
+   Layout / spacing
+   ========================= */
+
+.block-container {
+  padding-top: 1rem;
+  padding-left: 1.5rem;
+  padding-right: 1.5rem;
+}
+
+/* Center titles */
+h1, h2, h3 {
+  text-align: center;
+}
+
+/* =========================
+   Tokens (fallbacks)
+   Se sobre-escriben en runtime desde Python con st_theme()
+   ========================= */
+
+:root{
+  --lw-primary: #93C5FD;
+  --lw-bg: #F3F6FB;
+  --lw-surface: #FFFFFF;
+  --lw-text: #111827;
+  --lw-muted: #6B7280;
+  --lw-border: #E5E7EB;
+
+  --lw-control-bg: var(--lw-surface);
+  --lw-control-border: var(--lw-border);
+
+  --lw-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
+/* =========================
+   Metric cards (scorecards)
+   ========================= */
+
+div[data-testid="stMetric"]{
+  background: var(--lw-control-bg) !important;   /* <-- aquí: dark=#262730, light=#ffffff */
+  border: 1px solid var(--lw-control-border) !important;
+  box-shadow: var(--lw-shadow) !important;
+  border-radius: 12px;
+  padding: 0.75rem 0.5rem;
+  text-align: center;
+}
+
+div[data-testid="stMetricLabel"],
+div[data-testid="stMetricValue"]{
+  justify-content: center !important;
+}
+
+div[data-testid="stMetricLabel"] span{
+  color: var(--lw-muted) !important;
+  font-size: 0.8rem;
+  width: 100%;
+  text-align: center;
+}
+
+div[data-testid="stMetricValue"] span{
+  color: var(--lw-text) !important;
+  font-weight: 700;
+  font-size: 1.2rem;
+  width: 100%;
+  text-align: center;
+}
+
+/* =========================
+   Model params block
+   ========================= */
+
+.model-params {
+  text-align: center;
+  margin-top: 0.5rem;
+  margin-bottom: 1.5rem;
+  font-size: 0.95rem;
+  color: var(--lw-muted);
+}
+
+.model-params-title {
+  font-weight: 600;
+  font-size: 1.0rem;
+  display: inline-block;
+  margin-bottom: 0.25rem;
+}
+
+.model-params code {
+  font-family: monospace;
+  font-size: 0.95rem;
+}
+
+/* =========================
+   Dataframe/table container
+   ========================= */
+
+div[data-testid="stDataFrame"]{
+  border-radius: 12px;
+  overflow: visible;
+  border: 1px solid var(--lw-border) !important;
+  background: var(--lw-surface) !important;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  padding: 0.25rem;
+  position: relative;
+}
+
+/* Nota: no fuerzo colores internos del dataframe para no pelear con el tema */
+
+/* =========================
+   Multiselect chips (tags)
+   - Light => celeste pastel
+   - Dark  => tintado con el primaryColor del dark (#00C46A)
+   ========================= */
+
+div[data-baseweb="select"] [data-baseweb="tag"]{
+  background-color: color-mix(in srgb, var(--lw-primary) 22%, var(--lw-surface)) !important;
+  border: 1px solid color-mix(in srgb, var(--lw-primary) 55%, var(--lw-surface)) !important;
+  border-radius: 10px !important;
+}
+
+div[data-baseweb="select"] [data-baseweb="tag"] span{
+  color: color-mix(in srgb, var(--lw-text) 85%, var(--lw-primary)) !important;
+  font-weight: 500 !important;
+}
+
+div[data-baseweb="select"] [data-baseweb="tag"] svg{
+  color: color-mix(in srgb, var(--lw-primary) 70%, var(--lw-text)) !important;
+}
+
+/* Focus del input (evita bordes raros) */
+div[data-baseweb="select"] > div:focus-within{
+  border-color: var(--lw-primary) !important;
+  box-shadow: 0 0 0 1px var(--lw-primary) !important;
+}
+
+/* =========================
+   Leaflet focus removal
+   ========================= */
+
+.leaflet-interactive:focus {
+  outline: none !important;
+}
+
+.leaflet-container :focus {
+  outline: none !important;
+}
