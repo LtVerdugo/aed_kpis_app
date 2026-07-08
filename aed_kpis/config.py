@@ -148,3 +148,10 @@ AEDS_GEOJSON_CACHE_REL_PATH = "data/processed/hamburg_aeds.geojson"
 
 # CHANGED (2026-02-20): Population data per Stadtteil (Hamburg official API)
 POPULATION_CACHE_REL_PATH: Final[Path] = Path("data/processed/hamburg_population_stadtteile.parquet")
+
+# CHANGED (2026-03-30): Drone no-fly zones cache (Hamburg official dataset)
+DRONE_NO_FLY_CACHE_REL_PATH: Final[Path] = Path("data/processed/hamburg_drone_no_fly.geojson")
+
+# CHANGED (2026-04-30):
+SOZIALMONITORING_TARGET_YEAR: Final[int] = 2025
+SOZIALMONITORING_CACHE_REL_PATH: Final[Path] = Path("data/processed/hamburg_sozialmonitoring.parquet")

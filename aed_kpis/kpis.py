@@ -109,7 +109,8 @@ def build_stadtteil_kpi_table(
     bezirk_fc: dict[str, Any],
     aed_fc: dict[str, Any],
     emergency_fc: dict[str, Any],
-    population_df: pd.DataFrame | None = None,  # CHANGED (2026-02-20)
+    population_df: pd.DataFrame | None = None,       # CHANGED (2026-02-20)
+    sozialmonitoring_df: pd.DataFrame | None = None, # CHANGED (2026-04-30)
 ) -> pd.DataFrame:
     """
     Devuelve tabla por Stadtteil con conteos y completitud de tags AED.
@@ -283,6 +284,20 @@ def build_stadtteil_kpi_table(
         df["fire_per_10k"]            = float("nan")
         df["ambulance_per_10k"]       = float("nan")
         df["police_per_10k"]          = float("nan")
+
+    # --- CHANGED (2026-04-30): Join de Sozialmonitoring ---
+    if sozialmonitoring_df is not None and not sozialmonitoring_df.empty:
+        cols_to_drop = {"source"}  # internal column not needed in KPI table
+        sozial_cols = [c for c in sozialmonitoring_df.columns if c not in cols_to_drop]
+        df = df.merge(sozialmonitoring_df[sozial_cols], on="stadtteil", how="left")
+    else:
+        df["statusindex_score"]    = float("nan")
+        df["statusindex_label"]    = None
+        df["dynamikindex_score"]   = float("nan")
+        df["dynamikindex_label"]   = None
+        df["bevoelkerung_sozial"]  = float("nan")
+        df["n_statgeb"]            = float("nan")
+
     return df
 
 
@@ -334,6 +349,11 @@ def aggregate_zone(df: pd.DataFrame, stadtteile: Iterable[str]) -> dict[str, Any
             "fire_per_10k":      0.0,
             "ambulance_per_10k": 0.0,
             "police_per_10k":    0.0,
+            # CHANGED (2026-04-30)
+            "statusindex_score":  float("nan"),
+            "statusindex_label":  None,
+            "dynamikindex_score": float("nan"),
+            "dynamikindex_label": None,
         }
 
     # --- IMPORTANT: calcular area ANTES de usarla
@@ -360,6 +380,38 @@ def aggregate_zone(df: pd.DataFrame, stadtteile: Iterable[str]) -> dict[str, Any
         if aeds <= 0 or w.sum() <= 0:
             return 0.0
         return float((sel[col] * w).sum() / w.sum())
+
+    # --- CHANGED (2026-04-30): Sozialmonitoring weighted averages ---
+    # Weight by population so larger Stadtteile influence the zone score more.
+    # If population column is missing or all zero, fall back to simple mean.
+
+    def _weighted_avg_score(col: str, weight_col: str = "population") -> float:
+        if col not in sel.columns:
+            return float("nan")
+        vals = pd.to_numeric(sel[col], errors="coerce")
+        if weight_col in sel.columns:
+            weights = pd.to_numeric(sel[weight_col], errors="coerce").fillna(0)
+        else:
+            weights = pd.Series([1.0] * len(sel), index=sel.index)
+        mask = vals.notna() & (weights > 0)
+        if mask.sum() == 0:
+            return float("nan")
+        return float((vals[mask] * weights[mask]).sum() / weights[mask].sum())
+
+    statusindex_score_zone  = _weighted_avg_score("statusindex_score")
+    dynamikindex_score_zone = _weighted_avg_score("dynamikindex_score")
+
+    def _status_label(score: float) -> str | None:
+        if score != score:  # NaN check
+            return None
+        mapping = {1: "sehr niedrig", 2: "niedrig", 3: "mittel", 4: "hoch"}
+        return mapping.get(min(4, max(1, round(score))))
+
+    def _dynamik_label(score: float) -> str | None:
+        if score != score:
+            return None
+        mapping = {1: "negativ", 2: "stabil", 3: "positiv"}
+        return mapping.get(min(3, max(1, round(score))))
 
     return {
         "n_stadtteile": int(sel.shape[0]),
@@ -415,5 +467,11 @@ def aggregate_zone(df: pd.DataFrame, stadtteile: Iterable[str]) -> dict[str, Any
         "fire_per_10k":       round(fire      / population * 10_000, 2) if population > 0 else 0.0,
         "ambulance_per_10k":  round(ambulance / population * 10_000, 2) if population > 0 else 0.0,
         "police_per_10k":     round(police    / population * 10_000, 2) if population > 0 else 0.0,
+
+        # CHANGED (2026-04-30): Sozialmonitoring
+        "statusindex_score":  round(statusindex_score_zone, 3),
+        "statusindex_label":  _status_label(statusindex_score_zone),
+        "dynamikindex_score": round(dynamikindex_score_zone, 3),
+        "dynamikindex_label": _dynamik_label(dynamikindex_score_zone),
 
     }

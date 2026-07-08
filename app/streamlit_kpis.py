@@ -27,9 +27,10 @@ from aed_kpis.emergency_cache import load_or_build_emergency_geojson
 from aed_kpis.bezirke import load_or_build_bezirke_geojson
 from aed_kpis.aeds_cache import load_or_build_aeds_geojson
 from aed_kpis.stadtteile import load_or_build_stadtteile_geojson
-from aed_kpis.kpis import build_stadtteil_kpi_table, aggregate_zone
-
+from aed_kpis.kpis import build_stadtteil_kpi_table, aggregate_zone, _compute_area_km2
 from aed_kpis.population import load_or_build_population_df
+from aed_kpis.drone_no_fly_cache import load_or_build_drone_no_fly_geojson
+from aed_kpis.sozialmonitoring import load_or_build_sozialmonitoring_df  # CHANGED (2026-04-30)
 
 from aed_kpis.config import (
     STADTTEILE_CACHE_REL_PATH,      # ruta cache Stadtteile
@@ -37,6 +38,9 @@ from aed_kpis.config import (
     EMERGENCY_GEOJSON_CACHE_REL_PATH,  # ruta cache servicios de emergencia
     BEZIRKE_CACHE_REL_PATH,         # ruta cache Bezirke
     POPULATION_CACHE_REL_PATH,
+    DRONE_NO_FLY_CACHE_REL_PATH,
+    SOZIALMONITORING_CACHE_REL_PATH,   # CHANGED (2026-04-30)
+    SOZIALMONITORING_TARGET_YEAR,      # CHANGED (2026-04-30)
 )
 
 
@@ -263,6 +267,113 @@ def zone_union_fc(zone_names: list[str], idx_s: dict[str, object], zone_label: s
         ],
     }
 
+def dissolve_featurecollection_geom(fc: dict | None):
+    """
+    Une todas las geometrías válidas de un FeatureCollection
+    en una sola geometría Shapely.
+    """
+    if not fc:
+        return None
+
+    geoms = []
+    for feat in fc.get("features", []) or []:
+        geom = feat.get("geometry")
+        if not geom:
+            continue
+
+        try:
+            g = shape(geom)
+        except Exception:
+            continue
+
+        if g.is_empty:
+            continue
+
+        geoms.append(g)
+
+    if not geoms:
+        return None
+
+    u = unary_union(geoms)
+    if getattr(u, "is_empty", True):
+        return None
+
+    return u
+
+def clip_union_to_zone_fc(zone_fc: dict | None, union_geom):
+    """
+    Recorta una geometría unida (union_geom) usando la geometría
+    de una zona representada como FeatureCollection de una sola feature.
+
+    Devuelve:
+      - FeatureCollection con la geometría recortada
+      - None si no hay zona o no hay intersección
+    """
+    if zone_fc is None or union_geom is None:
+        return None
+
+    features = zone_fc.get("features", []) or []
+    if not features:
+        return None
+
+    geom = features[0].get("geometry")
+    props = features[0].get("properties") or {}
+
+    if not geom:
+        return None
+
+    try:
+        zone_geom = shape(geom)
+    except Exception:
+        return None
+
+    if zone_geom.is_empty:
+        return None
+
+    clipped = union_geom.intersection(zone_geom)
+
+    if clipped.is_empty:
+        return None
+
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "zone": props.get("zone"),
+                },
+                "geometry": mapping(clipped),
+            }
+        ],
+    }
+
+def clipped_zone_area_km2(fc: dict | None) -> float:
+    """
+    Calcula el área en km² de un clip devuelto como FeatureCollection.
+    El clip esperado tiene una sola feature.
+    """
+    if not fc:
+        return 0.0
+
+    features = fc.get("features", []) or []
+    if not features:
+        return 0.0
+
+    geom = features[0].get("geometry")
+    if not geom:
+        return 0.0
+
+    try:
+        g = shape(geom)
+    except Exception:
+        return 0.0
+
+    if g.is_empty:
+        return 0.0
+
+    return float(_compute_area_km2(g))
+
 
 def add_zone_layer(m: folium.Map, fc: dict, label: str, color: str, fill_opacity: float = 0.15) -> None:
     folium.GeoJson(
@@ -273,6 +384,25 @@ def add_zone_layer(m: folium.Map, fc: dict, label: str, color: str, fill_opacity
             "weight": 4,          # frontera marcada
             "fillColor": c,
             "fillOpacity": fo,    # relleno suave
+        },
+    ).add_to(m)
+
+def add_drone_clip_layer(
+    m: folium.Map,
+    fc: dict,
+    label: str,
+    color: str,
+    fill_opacity: float = 0.28,
+) -> None:
+    folium.GeoJson(
+        fc,
+        name=f"Drone restriction – Zone {label}",
+        style_function=lambda f, c=color, fo=fill_opacity: {
+            "color": c,
+            "weight": 2,
+            "fillColor": c,
+            "fillOpacity": fo,
+            "dashArray": "4, 4",
         },
     ).add_to(m)
 
@@ -301,6 +431,7 @@ def main() -> None:
     AEDS_CACHE = str(AEDS_GEOJSON_CACHE_REL_PATH)
     EMERGENCY_CACHE = str(EMERGENCY_GEOJSON_CACHE_REL_PATH)
     BEZIRKE_CACHE = str(BEZIRKE_CACHE_REL_PATH)
+    DRONE_NO_FLY_CACHE = str(DRONE_NO_FLY_CACHE_REL_PATH)
 
     st.title("Hamburg – KPIs (OSM-only)")
 
@@ -313,6 +444,10 @@ def main() -> None:
     force_aeds = st.sidebar.checkbox("Force rebuild AEDs", value=False)
     force_emergency = st.sidebar.checkbox("Force rebuild Emergency", value=False)
     force_population = st.sidebar.checkbox("Force rebuild Population", value=False)  # CHANGED (2026-02-20)
+    force_drone_no_fly = st.sidebar.checkbox("Force rebuild Drone no-fly zones", value=False)
+    force_sozialmonitoring = st.sidebar.checkbox(
+        "Force rebuild Sozialmonitoring", value=False
+    )  # CHANGED (2026-04-30)
 
     if st.sidebar.button("Build / load Stadtteile"):
         st.session_state["stadtteile_fc"] = None
@@ -328,6 +463,8 @@ def main() -> None:
     st.session_state.setdefault("bezirke_fc", None)
     # --- CHANGED (2026-02-20): Población por Stadtteil ---
     st.session_state.setdefault("population_df", None)
+    st.session_state.setdefault("drone_no_fly_fc", None)
+    st.session_state.setdefault("sozialmonitoring_df", None)  # CHANGED (2026-04-30)
 
     # Bezirke
     if st.session_state["bezirke_fc"] is None:
@@ -392,6 +529,24 @@ def main() -> None:
                 st.error(f"Emergency load/build failed: {e}")
                 return
             
+    # Drone no-fly zones
+    if st.session_state["drone_no_fly_fc"] is None:
+        if auto_load:
+            try:
+                with st.spinner("Loading/building Drone no-fly zones..."):
+                    fc, rep = load_or_build_drone_no_fly_geojson(
+                        project_root=project_root,
+                        out_rel_path=DRONE_NO_FLY_CACHE,
+                        force_rebuild=force_drone_no_fly,
+                    )
+                st.session_state["drone_no_fly_fc"] = fc
+                st.caption(
+                    f"Drone no-fly zones: {'cache' if rep.used_cache else 'built'} · features={rep.n_features}"
+                )
+            except Exception as e:
+                st.error(f"Drone no-fly zones load/build failed: {e}")
+                return
+            
     # Population
     if st.session_state["population_df"] is None and auto_load:
         try:
@@ -443,15 +598,46 @@ def main() -> None:
             st.warning(f"No se pudo cargar población: {e}")
             logger.exception("Population load failed")
 
+    # CHANGED (2026-04-30): Sozialmonitoring per Stadtteil
+    if st.session_state["sozialmonitoring_df"] is None and auto_load:
+        try:
+            osm_names = [
+                str((f.get("properties") or {}).get("name"))
+                for f in (st.session_state.get("stadtteile_fc") or {}).get("features", [])
+                if (f.get("properties") or {}).get("name")
+            ]
+            with st.spinner("Loading Sozialmonitoring data (2025)..."):
+                sozial_df, sozial_rep = load_or_build_sozialmonitoring_df(
+                    osm_stadtteile_names=osm_names,
+                    out_path=project_root / SOZIALMONITORING_CACHE_REL_PATH,
+                    force_rebuild=force_sozialmonitoring,
+                    year=SOZIALMONITORING_TARGET_YEAR,
+                )
+            st.session_state["sozialmonitoring_df"] = sozial_df
+            if sozial_rep.n_unmatched > 0:
+                st.warning(f"⚠️ {sozial_rep.n_unmatched} Stadtteile without Sozialmonitoring match")
+            else:
+                st.caption(
+                    f"✅ Sozialmonitoring: {'cache' if sozial_rep.used_cache else 'downloaded'} · "
+                    f"{sozial_rep.n_rows} Stadtteile · "
+                    f"{sozial_rep.n_copied} partner-copied · "
+                    f"year={SOZIALMONITORING_TARGET_YEAR}"
+                )
+        except Exception as e:
+            st.warning(f"Sozialmonitoring load failed: {e}")
+            logger.exception("Sozialmonitoring load failed")
+
     # ---------------- Build KPI table (cached in-memory) ----------------
     @st.cache_data(ttl=3600)
-    def _build_table(stadtteile_fc, bezirke_fc, aeds_fc, emergency_fc, population_df):  # CHANGED (2026-02-20)
+    def _build_table(stadtteile_fc, bezirke_fc, aeds_fc, emergency_fc,
+                     population_df, sozialmonitoring_df):  # CHANGED (2026-04-30)
         return build_stadtteil_kpi_table(
             stadtteile_fc=stadtteile_fc,
             bezirk_fc=bezirke_fc,
             aed_fc=aeds_fc,
             emergency_fc=emergency_fc,
-            population_df=population_df,  # CHANGED (2026-02-20)
+            population_df=population_df,
+            sozialmonitoring_df=sozialmonitoring_df,  # CHANGED (2026-04-30)
         )
 
     df = _build_table(
@@ -459,7 +645,8 @@ def main() -> None:
         st.session_state["bezirke_fc"],
         st.session_state["aeds_fc"],
         st.session_state["emergency_fc"],
-        st.session_state.get("population_df"),  # CHANGED (2026-02-20): puede ser None
+        st.session_state.get("population_df"),
+        st.session_state.get("sozialmonitoring_df"),  # CHANGED (2026-04-30)
     )
 
     # --- Display formatting
@@ -504,7 +691,7 @@ def main() -> None:
 
     with tab_zone:
         st.subheader("Zone Builder (A/B/C)")
-        st.caption("Selecciona Bezirke y/o Stadtteile. Al elegir un Bezirk, se añaden automáticamente sus Stadtteile.")
+        st.caption("Select districts and/or neighborhoods. When you select a district, its neighborhoods are automatically added.")
 
         bezirke_list = sorted(df["bezirk"].dropna().unique().tolist())
 
@@ -575,12 +762,26 @@ def main() -> None:
 
         st.markdown("### Map Zone (A/B/C)")
 
+        show_drone_restrictions = st.checkbox(
+            "Show drone flight restrictions",
+            value=False,
+            help="Displays only the drone no-fly areas clipped to Zone A, B and C.",
+        )
+
         SIMPLIFY_TOL = 0.0  # máximo detalle (sin simplificación)
         idx, idx_s = build_geom_indexes(st.session_state["stadtteile_fc"], SIMPLIFY_TOL)
 
         fcA = zone_union_fc(zoneA, idx_s, "A")
         fcB = zone_union_fc(zoneB, idx_s, "B")
         fcC = zone_union_fc(zoneC, idx_s, "C")
+
+        drone_no_fly_union = dissolve_featurecollection_geom(
+            st.session_state.get("drone_no_fly_fc")
+        )
+
+        drone_clip_A = clip_union_to_zone_fc(fcA, drone_no_fly_union)
+        drone_clip_B = clip_union_to_zone_fc(fcB, drone_no_fly_union)
+        drone_clip_C = clip_union_to_zone_fc(fcC, drone_no_fly_union)
 
         m = folium.Map(
             location=[53.55, 10.0],
@@ -608,6 +809,14 @@ def main() -> None:
         if fcB: add_zone_layer(m, fcB, "B", ZONE_COLORS["B"], fill_opacity=0.15)
         if fcC: add_zone_layer(m, fcC, "C", ZONE_COLORS["C"], fill_opacity=0.15)
 
+        if show_drone_restrictions:
+            if drone_clip_A:
+                add_drone_clip_layer(m, drone_clip_A, "A", ZONE_COLORS["A"], fill_opacity=0.28)
+            if drone_clip_B:
+                add_drone_clip_layer(m, drone_clip_B, "B", ZONE_COLORS["B"], fill_opacity=0.28)
+            if drone_clip_C:
+                add_drone_clip_layer(m, drone_clip_C, "C", ZONE_COLORS["C"], fill_opacity=0.28)
+
         union_geoms = []
         for fc in (fcA, fcB, fcC):
             if fc and fc.get("features"):
@@ -620,6 +829,52 @@ def main() -> None:
         zA = aggregate_zone(df, zoneA)
         zB = aggregate_zone(df, zoneB)
         zC = aggregate_zone(df, zoneC)
+
+        # CHANGED (2026-04-30): city-wide reference for section 4
+        # Defined here unconditionally so section 4 always has valid refs
+        def _city_ref(col: str) -> float:
+            vals = pd.to_numeric(df[col], errors="coerce")
+            weights = pd.to_numeric(df["population"], errors="coerce").fillna(0)
+            mask = vals.notna() & (weights > 0)
+            if mask.sum() == 0:
+                return float("nan")
+            return float((vals[mask] * weights[mask]).sum() / weights[mask].sum())
+
+        ref_status  = _city_ref("statusindex_score")
+        ref_dynamik = _city_ref("dynamikindex_score")
+
+        # --- Drone restriction metrics by zone ---
+        zoneA_area_km2 = float(zA.get("area_km2", 0.0))
+        zoneB_area_km2 = float(zB.get("area_km2", 0.0))
+        zoneC_area_km2 = float(zC.get("area_km2", 0.0))
+
+        droneA_area_km2 = clipped_zone_area_km2(drone_clip_A)
+        droneB_area_km2 = clipped_zone_area_km2(drone_clip_B)
+        droneC_area_km2 = clipped_zone_area_km2(drone_clip_C)
+
+        droneA_restricted_pct = (droneA_area_km2 / zoneA_area_km2 * 100.0) if zoneA_area_km2 > 0 else 0.0
+        droneB_restricted_pct = (droneB_area_km2 / zoneB_area_km2 * 100.0) if zoneB_area_km2 > 0 else 0.0
+        droneC_restricted_pct = (droneC_area_km2 / zoneC_area_km2 * 100.0) if zoneC_area_km2 > 0 else 0.0
+
+        droneA_restricted_pct = min(100.0, max(0.0, droneA_restricted_pct))
+        droneB_restricted_pct = min(100.0, max(0.0, droneB_restricted_pct))
+        droneC_restricted_pct = min(100.0, max(0.0, droneC_restricted_pct))
+
+        droneA_allowed_pct = max(0.0, 100.0 - droneA_restricted_pct)
+        droneB_allowed_pct = max(0.0, 100.0 - droneB_restricted_pct)
+        droneC_allowed_pct = max(0.0, 100.0 - droneC_restricted_pct)
+
+        zA["drone_restricted_area_km2"] = droneA_area_km2
+        zB["drone_restricted_area_km2"] = droneB_area_km2
+        zC["drone_restricted_area_km2"] = droneC_area_km2
+
+        zA["drone_restricted_share_pct"] = droneA_restricted_pct
+        zB["drone_restricted_share_pct"] = droneB_restricted_pct
+        zC["drone_restricted_share_pct"] = droneC_restricted_pct
+
+        zA["drone_allowed_share_pct"] = droneA_allowed_pct
+        zB["drone_allowed_share_pct"] = droneB_allowed_pct
+        zC["drone_allowed_share_pct"] = droneC_allowed_pct
 
         st.markdown("### Summary")
         s1, s2, s3 = st.columns(3)
@@ -665,6 +920,28 @@ def main() -> None:
         )
 
 
+        # --- Drone flight restriction summary ---
+        d1, d2, d3 = st.columns(3)
+        d1.metric(
+            "Zone A – Drone restricted",
+            f"{zA.get('drone_restricted_share_pct', 0.0):.1f}%",
+            delta=f"{zA.get('drone_allowed_share_pct', 0.0):.1f}% allowed",
+            delta_color="off",
+        )
+        d2.metric(
+            "Zone B – Drone restricted",
+            f"{zB.get('drone_restricted_share_pct', 0.0):.1f}%",
+            delta=f"{zB.get('drone_allowed_share_pct', 0.0):.1f}% allowed",
+            delta_color="off",
+        )
+        d3.metric(
+            "Zone C – Drone restricted",
+            f"{zC.get('drone_restricted_share_pct', 0.0):.1f}%",
+            delta=f"{zC.get('drone_allowed_share_pct', 0.0):.1f}% allowed",
+            delta_color="off",
+        )
+
+
         comp_df = pd.DataFrame([{"zone": "A", **zA}, {"zone": "B", **zB}, {"zone": "C", **zC}])
 
         preferred_cols = [
@@ -674,6 +951,10 @@ def main() -> None:
             "aed_count",
             "aed_density_km2",
             "aed_per_10k_pop",
+            # --- Drone restrictions ---
+            "drone_restricted_area_km2",
+            "drone_restricted_share_pct",
+            "drone_allowed_share_pct",
             # --- infraestructura ---
             "hospital_count",
             "hospital_density_km2",
@@ -1052,7 +1333,7 @@ def main() -> None:
         # Pregunta: ¿Qué zona tiene mayor densidad y vulnerabilidad?
         # Filas = métricas de riesgo, columnas = zonas A/B/C
         # -------------------------------------------------------
-        st.markdown("#### 3b) Demographic risk heatmap (normalized vs city reference)")
+        st.markdown("#### 3b) Demographic risk heatmap")
         st.caption("Color = normalized intensity (0–1 vs city p95). Text = actual value.")
 
         # Métricas que queremos mostrar en el heatmap y sus etiquetas
@@ -1061,6 +1342,8 @@ def main() -> None:
             "pop_65plus_pct":           "% aged 65+",
             "elderly_per_aed":          "Elderly per AED",
             "pop_per_aed":              "Inhabitants per AED",
+            "statusindex_score":        "Social status index (1–4)",   # CHANGED (2026-04-30)
+            "dynamikindex_score":       "Social dynamics index (1–3)", # CHANGED (2026-04-30)
         }
 
         # Valores reales por zona — extraemos del dict de cada zona
@@ -1081,19 +1364,41 @@ def main() -> None:
         # Construimos dos matrices:
         #   z_norm  → valores normalizados [0-1] para el color
         #   z_text  → texto con el valor real para la anotación
+        # CHANGED (2026-04-30): fixed normalization ranges for index metrics
+        # These use theoretical min-max instead of p95 to avoid scale collapse
+        # when most values cluster near the same point.
+        # Format: col -> (min, max) where max is the theoretical maximum.
+        FIXED_NORM_RANGES: dict[str, tuple[float, float]] = {
+            "statusindex_score":  (1.0, 4.0),  # theoretical: 1=sehr niedrig, 4=hoch
+            "dynamikindex_score": (1.0, 3.0),  # theoretical: 1=negativ, 3=positiv
+        }
+
+        # CHANGED (2026-04-30): Metrics where high value = good (low risk) -> invert color scale
+        INVERTED_NORM_METRICS: set[str] = {
+            "statusindex_score",  # 4=hoch (good) should be yellow, 1=sehr niedrig (bad) should be red
+        }
+
         z_norm = []
         z_text = []
 
         for metric_key in heatmap_metrics:
             row_norm = []
             row_text = []
-            ref = _ref_p95(metric_key)
+            if metric_key not in FIXED_NORM_RANGES:
+                ref = _ref_p95(metric_key)
 
             for zone in zone_labels:
                 raw = float(zone_dicts[zone].get(metric_key, 0.0) or 0.0)
 
-                # Normalizar al [0, 1] — clippeado para no superar 1
-                normalized = min(raw / ref, 1.0) if ref > 0 else 0.0
+                if metric_key in FIXED_NORM_RANGES:
+                    norm_min, norm_max = FIXED_NORM_RANGES[metric_key]
+                    norm_range = norm_max - norm_min
+                    normalized = (raw - norm_min) / norm_range if norm_range > 0 else 0.0
+                    normalized = max(0.0, min(normalized, 1.0))  # clamp to [0, 1]
+                else:
+                    normalized = min(raw / ref, 1.0) if ref > 0 else 0.0
+                if metric_key in INVERTED_NORM_METRICS:
+                    normalized = 1.0 - normalized
                 row_norm.append(normalized)
 
                 # Texto: formato limpio según el tipo de métrica
@@ -1101,6 +1406,8 @@ def main() -> None:
                     row_text.append(f"{raw:.1f}%")
                 elif "density" in metric_key:
                     row_text.append(f"{raw:,.0f}")
+                elif metric_key in ("statusindex_score", "dynamikindex_score"):
+                    row_text.append(f"{raw:.2f}")
                 else:
                     row_text.append(f"{raw:,.0f}")
 
@@ -1158,6 +1465,218 @@ def main() -> None:
         fig_heatmap = apply_plotly_theme(fig_heatmap, base, theme_colors)
 
         st.plotly_chart(fig_heatmap, config=PLOTLY_SVG_CONFIG, use_container_width=True)
+
+        st.markdown("<div style='height: 1.0rem;'></div>", unsafe_allow_html=True)
+        st.markdown("---")
+        st.markdown("<div style='height: 0.75rem;'></div>", unsafe_allow_html=True)
+        st.markdown("### 4) Social context")
+        st.caption(
+            "How do the zones compare socioeconomically? "
+            "Status = current social level (1=very low … 4=high). "
+            "Dynamics = trend over last 3 years (1=worsening … 3=improving)."
+        )
+
+        # Guard: skip section 4 charts if no zone has valid scores
+        any_zone_has_scores = any(
+            float(z.get("statusindex_score") or 0) > 0
+            for z in [zA, zB, zC]
+        )
+
+        if any_zone_has_scores:
+            # --- 4a) GROUPED BAR ---
+            st.markdown("#### 4a) Social status and dynamics vs Hamburg average")
+            st.caption(
+                "How far is each zone from the Hamburg city average? "
+                "Status = current social level (1=very low … 4=high). "
+                "Dynamics = trend over last 3 years (1=worsening … 3=improving). "
+                "Dashed line = Hamburg population-weighted average."
+            )
+
+            metrics_4a = {
+                "statusindex_score":  "Social status (1–4)",
+                "dynamikindex_score": "Social dynamics (1–3)",
+            }
+
+            rows_4a = []
+            for zone, z in [("A", zA), ("B", zB), ("C", zC)]:
+                for col, label in metrics_4a.items():
+                    rows_4a.append({
+                        "zone":   zone,
+                        "metric": label,
+                        "value":  round(float(z.get(col, 0.0) or 0.0), 3),
+                    })
+            df_4a = pd.DataFrame(rows_4a)
+
+            fig_4a = px.bar(
+                df_4a,
+                x="metric",
+                y="value",
+                color="zone",
+                barmode="group",
+                color_discrete_map=ZONE_COLORS,
+                labels={"metric": "Index", "value": "Score", "zone": "Zone"},
+            )
+
+            ref_values = {
+                "Social status (1–4)":    ref_status,
+                "Social dynamics (1–3)":  ref_dynamik,
+            }
+            for metric_label, ref_val in ref_values.items():
+                if ref_val != ref_val:  # NaN
+                    continue
+                fig_4a.add_trace(go.Scatter(
+                    x=[metric_label],
+                    y=[ref_val],
+                    mode="markers",
+                    marker=dict(
+                        symbol="line-ew",
+                        size=32,
+                        color="black",
+                        line=dict(color="black", width=2),
+                    ),
+                    name="Hamburg avg",
+                    showlegend=(metric_label == "Social status (1–4)"),
+                    hovertemplate=f"Hamburg avg: {ref_val:.2f}<extra></extra>",
+                ))
+
+            fig_4a.update_layout(
+                height=380,
+                xaxis_title="Index",
+                yaxis_title="Score",
+                yaxis=dict(range=[0, 4.3]),
+                legend_title="Zone",
+            )
+            fig_4a = apply_plotly_theme(fig_4a, base, theme_colors)
+            st.plotly_chart(fig_4a, config=PLOTLY_SVG_CONFIG, use_container_width=True)
+
+            # --- 4b) QUADRANT SCATTER ---
+            st.markdown("<div style='height: 0.5rem;'></div>", unsafe_allow_html=True)
+            st.markdown("#### 4b) Socioeconomic positioning — status vs dynamics")
+            st.caption(
+                "Each point = one zone. "
+                "X axis = current social status. Y axis = recent trend. "
+                "Dashed lines = Hamburg city averages. "
+                "Top-right = high status & improving (low urgency). "
+                "Bottom-left = low status & worsening (highest priority)."
+            )
+
+            all_status  = [float(z.get("statusindex_score",  0) or 0)
+                           for z in [zA, zB, zC]
+                           if float(z.get("statusindex_score", 0) or 0) > 0]
+            all_dynamik = [float(z.get("dynamikindex_score", 0) or 0)
+                           for z in [zA, zB, zC]
+                           if float(z.get("dynamikindex_score", 0) or 0) > 0]
+
+            if ref_status  == ref_status:  all_status.append(ref_status)
+            if ref_dynamik == ref_dynamik: all_dynamik.append(ref_dynamik)
+
+            def _axis_range(vals: list, v_min: float, v_max: float) -> list:
+                if not vals:
+                    return [v_min - 0.1, v_max + 0.1]
+                lo, hi = min(vals), max(vals)
+                pad = max((hi - lo) * 0.35, 0.3)
+                return [max(v_min - 0.1, lo - pad), min(v_max + 0.1, hi + pad)]
+
+            x_range = _axis_range(all_status,  1.0, 4.0)
+            y_range = _axis_range(all_dynamik, 1.0, 3.0)
+
+            mx = ref_status  if ref_status  == ref_status  else 2.5
+            my = ref_dynamik if ref_dynamik == ref_dynamik else 2.0
+
+            fig_quad = go.Figure()
+
+            quad_defs = [
+                (mx, x_range[1], my, y_range[1], "rgba(34,197,94,0.08)"),
+                (x_range[0], mx, my, y_range[1], "rgba(251,191,36,0.08)"),
+                (mx, x_range[1], y_range[0], my, "rgba(251,191,36,0.08)"),
+                (x_range[0], mx, y_range[0], my, "rgba(239,68,68,0.10)"),
+            ]
+            for x0, x1, y0, y1, clr in quad_defs:
+                fig_quad.add_shape(
+                    type="rect", x0=x0, x1=x1, y0=y0, y1=y1,
+                    fillcolor=clr, line_width=0, layer="below",
+                )
+
+            fig_quad.add_vline(
+                x=mx, line_dash="dot", line_color="gray", line_width=1.5,
+            )
+            fig_quad.add_hline(
+                y=my, line_dash="dot", line_color="gray", line_width=1.5,
+            )
+
+            fig_quad.add_annotation(
+                x=mx, y=y_range[1],
+                text=f"HH status avg {mx:.2f}",
+                showarrow=False, yanchor="top",
+                font=dict(size=10, color="gray"), xshift=4,
+            )
+            fig_quad.add_annotation(
+                x=x_range[1], y=my,
+                text=f"HH dynamics avg {my:.2f}",
+                showarrow=False, xanchor="right",
+                font=dict(size=10, color="gray"), yshift=10,
+            )
+
+            x_mid_left  = (x_range[0] + mx) / 2
+            x_mid_right = (mx + x_range[1]) / 2
+            y_mid_top   = (my + y_range[1]) / 2
+            y_mid_bot   = (y_range[0] + my) / 2
+
+            for (x, y, txt) in [
+                (x_mid_right, y_mid_top, "High status & improving"),
+                (x_mid_left,  y_mid_top, "Low status & improving"),
+                (x_mid_right, y_mid_bot, "High status & worsening"),
+                (x_mid_left,  y_mid_bot, "Low status & worsening ⚠️"),
+            ]:
+                fig_quad.add_annotation(
+                    x=x, y=y, text=txt, showarrow=False,
+                    font=dict(size=10, color="gray"), opacity=0.8,
+                )
+
+            for zone, z in [("A", zA), ("B", zB), ("C", zC)]:
+                sx = float(z.get("statusindex_score",  0.0) or 0.0)
+                dy = float(z.get("dynamikindex_score", 0.0) or 0.0)
+                if sx == 0.0 and dy == 0.0:
+                    continue
+                sl = z.get("statusindex_label",  "—") or "—"
+                dl = z.get("dynamikindex_label", "—") or "—"
+
+                fig_quad.add_trace(go.Scatter(
+                    x=[sx], y=[dy],
+                    mode="markers+text",
+                    name=f"Zone {zone}",
+                    marker=dict(
+                        color=ZONE_COLORS[zone], size=20,
+                        line=dict(color="white", width=2),
+                    ),
+                    text=[f"Zone {zone}"],
+                    textposition="top center",
+                    textfont=dict(size=12),
+                    customdata=[[zone, sx, dy, sl, dl]],
+                    hovertemplate=(
+                        "<b>Zone %{customdata[0]}</b><br>"
+                        "Status: %{customdata[1]:.2f} (%{customdata[3]})<br>"
+                        "Dynamics: %{customdata[2]:.2f} (%{customdata[4]})"
+                        "<extra></extra>"
+                    ),
+                ))
+
+            fig_quad.update_layout(
+                height=460,
+                xaxis=dict(
+                    title="Social status index (1 = very low … 4 = high)",
+                    range=x_range,
+                ),
+                yaxis=dict(
+                    title="Social dynamics index (1 = worsening … 3 = improving)",
+                    range=y_range,
+                ),
+                legend_title="Zone",
+            )
+            fig_quad = apply_plotly_theme(fig_quad, base, theme_colors)
+            st.plotly_chart(fig_quad, config=PLOTLY_SVG_CONFIG, use_container_width=True)
+        else:
+            st.info("Select at least one zone to see the social context charts.")
 
 if __name__ == "__main__":
     main()
